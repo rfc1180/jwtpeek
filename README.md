@@ -66,6 +66,12 @@ jwtpeek --secret "$JWT_SECRET" "$TOKEN"
 # Verify RSA or ECDSA signature (RS256/384/512, ES256/384/512) using a PEM public key or certificate
 jwtpeek --pub ./public.pem "$TOKEN"
 
+# Verify RSA or ECDSA signature offline using a local JWKS JSON file (matches kid or sole key)
+jwtpeek --jwks ./examples/jwks.json "$(cat examples/token.jwt)"
+
+# Output raw JSON payload for piping to jq
+jwtpeek --raw "$TOKEN" | jq .sub
+
 # Extract a single claim for scripting
 jwtpeek --claim sub "$TOKEN"
 
@@ -74,7 +80,12 @@ jwtpeek --check-exp "$TOKEN"
 
 # Machine-readable JSON output
 jwtpeek --json "$TOKEN"
+
+# Generate a local dev HS256 token (also supports --alg HS384/HS512 and --kid)
+jwtpeek sign --secret dev-secret --claim sub=123 --claim role=admin --exp 1h
 ```
+
+See [examples/](examples/) for synthetic, test-only JWKS and JWT fixtures.
 
 ## Flags
 
@@ -82,12 +93,24 @@ jwtpeek --json "$TOKEN"
 | --- | --- |
 | `--secret <key>` | Verify HMAC signature (`HS256`, `HS384`, `HS512`) |
 | `--pub <file.pem>` | Verify public-key signature (`RS256/384/512`, `ES256/384/512`) |
+| `--jwks <file.json>` | Verify RSA/ECDSA signature offline using a local JWKS file |
 | `--json` | Output structured JSON (`header`, `payload`, `timestamps`, `signature`) |
+| `--raw` | Output raw JSON payload only (for piping to `jq`) |
 | `--claim <key>` | Print a single payload claim value (raw string or JSON value) |
 | `--check-exp` | Exit with code `1` if token is expired (`exp`) or not yet valid (`nbf`) |
 | `--no-color` | Disable ANSI colors (also respects `NO_COLOR` and non-TTY stdout) |
 | `--version` | Print version and exit |
 | `--help`, `-h` | Show usage |
+
+### `jwtpeek sign` Flags
+
+| Flag | Description |
+| --- | --- |
+| `--secret <key>` | HMAC signing secret (required) |
+| `--alg <alg>` | `HS256` (default), `HS384`, or `HS512` |
+| `--claim <k=v>` | Add a payload claim (repeatable) |
+| `--exp <duration>` | Set `exp` relative to now (e.g. `15m`, `1h`, `24h`) and `iat=now` |
+| `--kid <id>` | Set optional `kid` header |
 
 ## Exit Codes
 
