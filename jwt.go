@@ -120,16 +120,9 @@ func decodeJSONObject(b []byte) (map[string]any, error) {
 
 // VerifyHMAC verifies an HS256, HS384, or HS512 signature using secret.
 func VerifyHMAC(tok *Token, secret []byte) error {
-	var h func() hash.Hash
-	switch tok.Alg {
-	case "HS256":
-		h = sha256.New
-	case "HS384":
-		h = sha512.New384
-	case "HS512":
-		h = sha512.New
-	default:
-		return fmt.Errorf("algorithm %q is not HMAC (expected HS256, HS384, or HS512)", tok.Alg)
+	h, err := hmacHash(tok.Alg)
+	if err != nil {
+		return err
 	}
 	mac := hmac.New(h, secret)
 	mac.Write([]byte(tok.SigningInput))
@@ -137,6 +130,49 @@ func VerifyHMAC(tok *Token, secret []byte) error {
 		return errors.New("signature mismatch")
 	}
 	return nil
+}
+
+// SignHMAC creates a signed JWT using HS256, HS384, or HS512.
+func SignHMAC(alg string, headerExtra, payload map[string]any, secret []byte) (string, error) {
+	if len(secret) == 0 {
+		return "", errors.New("secret must not be empty")
+	}
+	h, err := hmacHash(alg)
+	if err != nil {
+		return "", err
+	}
+	header := map[string]any{"alg": alg, "typ": "JWT"}
+	for k, v := range headerExtra {
+		header[k] = v
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	hdrBytes, err := json.Marshal(header)
+	if err != nil {
+		return "", fmt.Errorf("marshal header: %w", err)
+	}
+	plBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("marshal payload: %w", err)
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." + base64.RawURLEncoding.EncodeToString(plBytes)
+	mac := hmac.New(h, secret)
+	mac.Write([]byte(signingInput))
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func hmacHash(alg string) (func() hash.Hash, error) {
+	switch alg {
+	case "HS256":
+		return sha256.New, nil
+	case "HS384":
+		return sha512.New384, nil
+	case "HS512":
+		return sha512.New, nil
+	default:
+		return nil, fmt.Errorf("algorithm %q is not HMAC (expected HS256, HS384, or HS512)", alg)
+	}
 }
 
 // VerifyPublicKey verifies RS256/384/512 or ES256/384/512 using a PEM public key or certificate.

@@ -38,6 +38,9 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, nowFn func() time.Time) int {
+	if len(args) > 0 && args[0] == "sign" {
+		return runSign(args[1:], stdout, stderr, nowFn)
+	}
 	opts, posArgs, help, err := parseFlags(args)
 	if help {
 		printUsage(stdout)
@@ -307,12 +310,104 @@ func isTerminal(v any) bool {
 	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func runSign(args []string, stdout, stderr io.Writer, nowFn func() time.Time) int {
+	var (
+		secret, alg, expStr, kid string
+		claims                   stringSliceFlag
+	)
+	fs := flag.NewFlagSet("jwtpeek sign", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&secret, "secret", "", "")
+	fs.StringVar(&alg, "alg", "HS256", "")
+	fs.Var(&claims, "claim", "")
+	fs.StringVar(&expStr, "exp", "", "")
+	fs.StringVar(&kid, "kid", "", "")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printSignUsage(stdout)
+			return 0
+		}
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	if len(fs.Args()) > 0 {
+		fmt.Fprintf(stderr, "error: unexpected argument %q\n", fs.Args()[0])
+		return 2
+	}
+	if secret == "" {
+		fmt.Fprintln(stderr, "error: --secret is required for sign")
+		return 2
+	}
+
+	payload := make(map[string]any, len(claims)+2)
+	for _, raw := range claims {
+		k, v, ok := strings.Cut(raw, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			fmt.Fprintf(stderr, "error: invalid --claim %q (expected key=value)\n", raw)
+			return 2
+		}
+		payload[k] = v
+	}
+
+	now := nowFn().UTC()
+	if expStr != "" {
+		dur, err := time.ParseDuration(expStr)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: invalid --exp duration %q: %v\n", expStr, err)
+			return 2
+		}
+		if _, hasIat := payload["iat"]; !hasIat {
+			payload["iat"] = now.Unix()
+		}
+		payload["exp"] = now.Add(dur).Unix()
+	}
+
+	var headerExtra map[string]any
+	if kid != "" {
+		headerExtra = map[string]any{"kid": kid}
+	}
+
+	tok, err := SignHMAC(strings.ToUpper(alg), headerExtra, payload, []byte(secret))
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	fmt.Fprintln(stdout, tok)
+	return 0
+}
+
+func printSignUsage(w io.Writer) {
+	fmt.Fprint(w, `jwtpeek sign - generate a local development HMAC-signed JWT
+
+Usage:
+  jwtpeek sign --secret <key> [flags]
+
+Flags:
+  --secret <key>     HMAC signing secret (required)
+  --alg <alg>        HMAC algorithm: HS256, HS384, or HS512 (default: HS256)
+  --claim <k=v>      Add a payload claim (repeatable)
+  --exp <duration>   Set exp relative to now (e.g. 15m, 1h, 24h) and iat=now
+  --kid <id>         Set optional kid header
+  --help, -h         Show this help message
+`)
+}
+
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `jwtpeek - offline JWT decoder, expiry checker, and signature verifier
 
 Usage:
   jwtpeek [flags] <token>
   echo "<token>" | jwtpeek [flags]
+  jwtpeek sign --secret <key> [--claim k=v ...] [--exp 1h]
 
   Optional "Bearer " prefix is stripped automatically.
 
