@@ -15,8 +15,8 @@ import (
 var version = "0.1.0"
 
 type options struct {
-	secret, pubFile, jwksFile, claim string
-	jsonOut, checkExp, noColor, ver  bool
+	secret, pubFile, jwksFile, claim       string
+	jsonOut, rawOut, checkExp, noColor, ver bool
 }
 
 type sigResult struct {
@@ -68,6 +68,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, nowFn func() 
 		fmt.Fprintln(stderr, "error: --secret, --pub, and --jwks cannot be used together")
 		return 2
 	}
+	outputModes := 0
+	if opts.jsonOut {
+		outputModes++
+	}
+	if opts.rawOut {
+		outputModes++
+	}
+	if opts.claim != "" {
+		outputModes++
+	}
+	if outputModes > 1 {
+		fmt.Fprintln(stderr, "error: --json, --raw, and --claim cannot be used together")
+		return 2
+	}
 	if len(posArgs) > 1 {
 		fmt.Fprintln(stderr, "error: expected at most one token argument")
 		return 2
@@ -103,6 +117,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, nowFn func() 
 		}
 		return exitCode
 	}
+	if opts.rawOut {
+		fmt.Fprintln(stdout, string(bytes.TrimSpace(tok.PayloadRaw)))
+		return exitCode
+	}
 	if opts.jsonOut {
 		out := jsonOutput{Header: tok.Header, Payload: tok.Payload, Timestamps: ts}
 		if sig.Checked {
@@ -117,7 +135,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, nowFn func() 
 		return exitCode
 	}
 
-	useColor := !opts.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
+	useColor := shouldUseColor(opts.noColor, isTerminal(stdout))
 	printPretty(stdout, tok, ts, sig, useColor)
 	return exitCode
 }
@@ -169,6 +187,7 @@ func parseFlags(args []string) (options, []string, bool, error) {
 	fs.StringVar(&opts.pubFile, "pub", "", "")
 	fs.StringVar(&opts.jwksFile, "jwks", "", "")
 	fs.BoolVar(&opts.jsonOut, "json", false, "")
+	fs.BoolVar(&opts.rawOut, "raw", false, "")
 	fs.StringVar(&opts.claim, "claim", "", "")
 	fs.BoolVar(&opts.checkExp, "check-exp", false, "")
 	fs.BoolVar(&opts.noColor, "no-color", false, "")
@@ -301,6 +320,13 @@ func prettyJSON(raw []byte) string {
 	return buf.String()
 }
 
+func shouldUseColor(noColorFlag bool, isTTY bool) bool {
+	if noColorFlag || !isTTY {
+		return false
+	}
+	return os.Getenv("NO_COLOR") == ""
+}
+
 func isTerminal(v any) bool {
 	f, ok := v.(*os.File)
 	if !ok {
@@ -416,9 +442,10 @@ Flags:
   --pub <file.pem>   Verify RSA/ECDSA signature (RS256/384/512, ES256/384/512)
   --jwks <file.json> Verify RSA/ECDSA signature using a local JWKS file
   --json             Output structured JSON
+  --raw              Output raw JSON payload only (for piping to jq)
   --claim <key>      Print a single payload claim value (raw)
   --check-exp        Exit with code 1 if token is expired or not yet valid
-  --no-color         Disable ANSI color output
+  --no-color         Disable ANSI color output (also honors NO_COLOR)
   --version          Print version and exit
   --help, -h         Show this help message
 
