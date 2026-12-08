@@ -33,6 +33,7 @@ type Token struct {
 	Header       map[string]any
 	Payload      map[string]any
 	Alg          string
+	Kid          string
 }
 
 // TimestampInfo holds a decoded Unix timestamp claim and its human-readable forms.
@@ -92,10 +93,11 @@ func Parse(input string) (*Token, error) {
 	}
 
 	alg, _ := header["alg"].(string)
+	kid, _ := header["kid"].(string)
 	return &Token{
 		Raw: raw, SigningInput: parts[0] + "." + parts[1],
 		HeaderRaw: headerBytes, PayloadRaw: payloadBytes, Signature: sigBytes,
-		Header: header, Payload: payload, Alg: alg,
+		Header: header, Payload: payload, Alg: alg, Kid: kid,
 	}, nil
 }
 
@@ -143,6 +145,127 @@ func VerifyPublicKey(tok *Token, pemData []byte) error {
 	if err != nil {
 		return err
 	}
+	return verifyWithPublicKey(tok, pub)
+}
+
+// JWKS represents a JSON Web Key Set.
+type JWKS struct {
+	Keys []JWK `json:"keys"`
+}
+
+// JWK represents an RSA or EC JSON Web Key.
+type JWK struct {
+	Kty string `json:"kty"`
+	Kid string `json:"kid,omitempty"`
+	Use string `json:"use,omitempty"`
+	Alg string `json:"alg,omitempty"`
+	N   string `json:"n,omitempty"`
+	E   string `json:"e,omitempty"`
+	Crv string `json:"crv,omitempty"`
+	X   string `json:"x,omitempty"`
+	Y   string `json:"y,omitempty"`
+}
+
+// VerifyJWKS verifies RS256/384/512 or ES256/384/512 using a local JWKS JSON document.
+// It matches the token header's kid, or uses the sole signing key when no kid is present.
+func VerifyJWKS(tok *Token, jwksData []byte) error {
+	var set JWKS
+	if err := json.Unmarshal(jwksData, &set); err != nil {
+		return fmt.Errorf("invalid JWKS JSON: %w", err)
+	}
+	var sigKeys []JWK
+	for _, k := range set.Keys {
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		sigKeys = append(sigKeys, k)
+	}
+	if len(sigKeys) == 0 {
+		return errors.New("JWKS contains no signing keys")
+	}
+
+	var matched *JWK
+	if tok.Kid != "" {
+		for i := range sigKeys {
+			if sigKeys[i].Kid == tok.Kid {
+				matched = &sigKeys[i]
+				break
+			}
+		}
+		if matched == nil {
+			return fmt.Errorf("no signing key in JWKS matches kid %q", tok.Kid)
+		}
+	} else {
+		if len(sigKeys) > 1 {
+			return fmt.Errorf("token has no kid header and JWKS contains %d signing keys", len(sigKeys))
+		}
+		matched = &sigKeys[0]
+	}
+
+	if matched.Alg != "" && matched.Alg != tok.Alg {
+		return fmt.Errorf("JWK alg %q does not match token alg %q", matched.Alg, tok.Alg)
+	}
+	pub, err := parseJWKPublicKey(*matched)
+	if err != nil {
+		return err
+	}
+	return verifyWithPublicKey(tok, pub)
+}
+
+func parseJWKPublicKey(k JWK) (any, error) {
+	switch k.Kty {
+	case "RSA":
+		nBytes, err := decodeB64URL(k.N)
+		if err != nil || len(nBytes) == 0 {
+			return nil, errors.New("invalid RSA JWK modulus (n)")
+		}
+		eBytes, err := decodeB64URL(k.E)
+		if err != nil || len(eBytes) == 0 || len(eBytes) > 8 {
+			return nil, errors.New("invalid RSA JWK exponent (e)")
+		}
+		var e uint64
+		for _, b := range eBytes {
+			e = (e << 8) | uint64(b)
+		}
+		if e < 2 || e > math.MaxInt {
+			return nil, errors.New("invalid RSA JWK exponent value")
+		}
+		return &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: int(e)}, nil
+	case "EC":
+		var curve elliptic.Curve
+		switch k.Crv {
+		case "P-256":
+			curve = elliptic.P256()
+		case "P-384":
+			curve = elliptic.P384()
+		case "P-521":
+			curve = elliptic.P521()
+		default:
+			return nil, fmt.Errorf("unsupported EC JWK curve %q", k.Crv)
+		}
+		xBytes, err := decodeB64URL(k.X)
+		if err != nil || len(xBytes) == 0 {
+			return nil, errors.New("invalid EC JWK coordinate (x)")
+		}
+		yBytes, err := decodeB64URL(k.Y)
+		if err != nil || len(yBytes) == 0 {
+			return nil, errors.New("invalid EC JWK coordinate (y)")
+		}
+		pub := &ecdsa.PublicKey{
+			Curve: curve,
+			X:     new(big.Int).SetBytes(xBytes),
+			Y:     new(big.Int).SetBytes(yBytes),
+		}
+		if _, err := pub.ECDH(); err != nil {
+			return nil, fmt.Errorf("invalid EC JWK point: %w", err)
+		}
+		return pub, nil
+	default:
+		return nil, fmt.Errorf("unsupported JWK key type %q", k.Kty)
+	}
+}
+
+func verifyWithPublicKey(tok *Token, pub any) error {
 	switch tok.Alg {
 	case "RS256", "RS384", "RS512":
 		rsaPub, ok := pub.(*rsa.PublicKey)

@@ -15,8 +15,8 @@ import (
 var version = "0.1.0"
 
 type options struct {
-	secret, pubFile, claim          string
-	jsonOut, checkExp, noColor, ver bool
+	secret, pubFile, jwksFile, claim string
+	jsonOut, checkExp, noColor, ver  bool
 }
 
 type sigResult struct {
@@ -51,8 +51,18 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, nowFn func() 
 		fmt.Fprintf(stdout, "jwtpeek v%s\n", version)
 		return 0
 	}
-	if opts.secret != "" && opts.pubFile != "" {
-		fmt.Fprintln(stderr, "error: --secret and --pub cannot be used together")
+	verifyModes := 0
+	if opts.secret != "" {
+		verifyModes++
+	}
+	if opts.pubFile != "" {
+		verifyModes++
+	}
+	if opts.jwksFile != "" {
+		verifyModes++
+	}
+	if verifyModes > 1 {
+		fmt.Fprintln(stderr, "error: --secret, --pub, and --jwks cannot be used together")
 		return 2
 	}
 	if len(posArgs) > 1 {
@@ -132,6 +142,19 @@ func verifyIfRequested(tok *Token, opts options) (sigResult, error) {
 		}
 		return res, nil
 	}
+	if opts.jwksFile != "" {
+		jwksData, err := os.ReadFile(opts.jwksFile)
+		if err != nil {
+			return sigResult{}, fmt.Errorf("cannot read JWKS file: %w", err)
+		}
+		res := sigResult{Checked: true, Alg: tok.Alg}
+		if err := VerifyJWKS(tok, jwksData); err != nil {
+			res.Error = err.Error()
+		} else {
+			res.Verified = true
+		}
+		return res, nil
+	}
 	return sigResult{}, nil
 }
 
@@ -141,6 +164,7 @@ func parseFlags(args []string) (options, []string, bool, error) {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&opts.secret, "secret", "", "")
 	fs.StringVar(&opts.pubFile, "pub", "", "")
+	fs.StringVar(&opts.jwksFile, "jwks", "", "")
 	fs.BoolVar(&opts.jsonOut, "json", false, "")
 	fs.StringVar(&opts.claim, "claim", "", "")
 	fs.BoolVar(&opts.checkExp, "check-exp", false, "")
@@ -157,7 +181,12 @@ func parseFlags(args []string) (options, []string, bool, error) {
 }
 
 func reorderArgs(args []string) []string {
-	valueFlags := map[string]bool{"-secret": true, "--secret": true, "-pub": true, "--pub": true, "-claim": true, "--claim": true}
+	valueFlags := map[string]bool{
+		"-secret": true, "--secret": true,
+		"-pub": true, "--pub": true,
+		"-jwks": true, "--jwks": true,
+		"-claim": true, "--claim": true,
+	}
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" {
@@ -257,7 +286,7 @@ func printPretty(w io.Writer, tok *Token, ts TimeStatus, sig sigResult, color bo
 		if alg == "" {
 			alg = "none"
 		}
-		fmt.Fprintf(w, "  %s (alg=%s; pass --secret or --pub to verify)\n", c("2", "not verified"), alg)
+		fmt.Fprintf(w, "  %s (alg=%s; pass --secret, --pub, or --jwks to verify)\n", c("2", "not verified"), alg)
 	}
 }
 
@@ -290,6 +319,7 @@ Usage:
 Flags:
   --secret <key>     Verify HMAC signature (HS256, HS384, HS512)
   --pub <file.pem>   Verify RSA/ECDSA signature (RS256/384/512, ES256/384/512)
+  --jwks <file.json> Verify RSA/ECDSA signature using a local JWKS file
   --json             Output structured JSON
   --claim <key>      Print a single payload claim value (raw)
   --check-exp        Exit with code 1 if token is expired or not yet valid
