@@ -1,5 +1,8 @@
 # jwtpeek
 
+[![CI](https://github.com/rfc1180/jwtpeek/actions/workflows/ci.yml/badge.svg)](https://github.com/rfc1180/jwtpeek/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Safe, offline JWT decoder, expiry checker, and signature verifier. Zero external dependencies — Go standard library only. Never sends tokens over the network.
 
 ```text
@@ -29,9 +32,15 @@ SIGNATURE
 
 ## Install
 
-```sh
+```bash
+# Homebrew (macOS / Linux)
+brew install rfc1180/tap/jwtpeek
+
+# Or Go
 go install github.com/rfc1180/jwtpeek@latest
 ```
+
+Prebuilt macOS/Linux binaries are also available on [GitHub Releases](https://github.com/rfc1180/jwtpeek/releases/latest).
 
 Or build from source:
 
@@ -87,6 +96,11 @@ jwtpeek --json "$TOKEN"
 | `0` | Success (and all requested checks passed) |
 | `1` | Signature invalid, token expired/not-yet-valid (`--check-exp`), or `--claim` not found |
 | `2` | Invalid usage, malformed JWT, or I/O error |
+
+## Related
+
+- [certwatch](https://github.com/rfc1180/certwatch) — bulk TLS/SSL certificate & expiry monitor
+- [envguard](https://github.com/rfc1180/envguard) — `.env` validator & secret-leak catcher
 
 ## License
 
